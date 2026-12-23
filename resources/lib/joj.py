@@ -21,296 +21,179 @@
 # *
 # */
 
-import re
-import util
+import html
 import json
-import random
-import urllib
+import re
+import unicodedata
+import urllib.error
+import urllib.request
 
 from http import cookiejar
-from urllib.parse import urlparse
-from xml.etree.ElementTree import fromstring
-from provider import ContentProvider
+
+import util
+from provider import ContentProvider, ResolveException
 
 
-BASE_URL = {"JOJ":  "https://www.joj.sk",
-            "JOJ Plus": "http://plus.joj.sk",
-            "WAU":      "http://wau.joj.sk"}
+BASE_URL = 'https://www.joj.sk/'
+LIVE_URL = BASE_URL + 'live/1-JOJ'
+SHOWS_URL = BASE_URL + 'relacie'
+SOURCE_URL = 'https://europe-west3-tivio-production.cloudfunctions.net/getSourceUrl'
 
-# LIVE_URL = {"JOJ":      "http://joj.sk",
-#             "JOJ Plus": "https://www.joj.sk/live/2-plus",
-#             "WAU":      "http://wau.joj.sk",
-#             "JOJ24":    "https://joj24.noviny.sk/",
-#             "JOJSport": "https://jojsport.joj.sk/",
-#             "Jojko":    "https://jojko.joj.sk/",
-#             "JOJ Cinema": "https://cinema.cz/"}
 
-# JOJ_NAMES = {'JOJ': 'JOJ',
-#             'JOJ Plus': 'PLUS', 
-#             'WAU': 'WAU',
-#             'JOJ24': 'JOJ24',
-#             'JOJSport': 'JOJ Šport',
-#             'Jojko': 'JOJKO',
-#             'JOJ Cinema': 'CINEMA'}
+VIDEO_GONE = 'JOJ toto video už na serveri nemá.'
+
+
+class JojException(ResolveException):
+    """stream.resolver reads the text from the `message` attribute"""
+
+    def __init__(self, message):
+        ResolveException.__init__(self, message)
+        self.message = message
+
+
+def _text(data):
+    return re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', data))).strip()
+
+
+def _normalize(text):
+    text = unicodedata.normalize('NFKD', text.lower())
+    return ''.join(c for c in text if not unicodedata.combining(c))
+
+
+def _is_gone(url):
+    req = urllib.request.Request(url, headers={'User-Agent': util.UA}, method='HEAD')
+    try:
+        urllib.request.urlopen(req, timeout=10).close()
+    except urllib.error.HTTPError as e:
+        return e.code in (404, 410)
+    except OSError:
+        # let the player try
+        pass
+    return False
+
+
+def _seconds(text):
+    """'1 hodina 59 minút' -> 7140"""
+    units = {'h': 3600, 'm': 60, 's': 1}
+    return sum(int(num) * units[unit] for num, unit in re.findall(r'(\d+)\s*([hms])', text.lower()))
+
 
 class JojContentProvider(ContentProvider):
 
-
     def __init__(self, username=None, password=None, filter=None):
-        ContentProvider.__init__(self, 'joj.sk', 'http://www.joj.sk/', username, password, filter)
+        ContentProvider.__init__(self, 'joj.sk', BASE_URL, username, password, filter)
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookiejar.LWPCookieJar()))
         urllib.request.install_opener(opener)
-        self.info('=>> INIT <===')
-        self.debugging = True
-
-    def debug(self, text):
-        if self.debugging:
-            print("[DEBUG][%s] %s" % (self.name, text))
+        self.hide_premium = False
+        self.only_premium = False
 
     def capabilities(self):
-        return ['categories', 'resolve', '!download']
-
-
-    def _fix_url(self, url):
-        if url.startswith('//'):
-            url = 'http:'+ url
-        return url
-
-    def _fix_url_next(self, url_old, url_new):
-        url_new = self._fix_url(url_new)
-        first_part = url_old.split('?')[0]
-        second_part = url_new.split('?')[1].replace('&amp;', '&')
-        return first_part+'?'+second_part
-
-    def _list_article(self, data):
-        url_and_title_match = re.search(r'<a href="(?P<url>[^"]+)" title="(?P<title>[^"]+)"', data)
-        if url_and_title_match is None:
-            return None
-        item = {}
-        item['title'] = url_and_title_match.group('title')
-        #print('title = ', item['title'])
-        item['url'] = self._fix_url(url_and_title_match.group('url'))
-        #print('url = ', item['url'])
-        subtitle_match = re.search(r'<h4 class="subtitle">.+?<span class="date">([^<]+)',
-                                   data, re.DOTALL)
-        if subtitle_match:
-            item['subtitle'] = subtitle_match.group(1)
-        episodenum_match = re.search(r"""<h4\ class="subtitle">.+?<div\ class="col\ text-right">
-                                      <span\ class="date">([^<]+)""",
-                                      data, re.DOTALL | re.VERBOSE)
-        if episodenum_match:
-            item['episodenum'] = episodenum_match.group(1)
-        img_match = re.search(r'<img\s+[^>]+data-original="([^"]+)"', data)
-        if img_match:
-            item['img'] = self._fix_url(img_match.group(1))
-        return item
-
-    def _list_archive(self, data):
-        url_and_title_match = re.search(r'<a href="(?P<url>[^"]+)".*?title="(?P<title>[^"]+)".*?<img\s+[^>]+data-original="(?P<img>[^"]+)".*?<article.*?<a href="(?P<url2>[^"]+)"', data, re.S)
-        if url_and_title_match is None:
-            return None
-        item = {}
-        item['title'] = url_and_title_match.group('title')
-        #print('title = ', item['title'])
-        item['url'] = self._fix_url(url_and_title_match.group('url2'))
-        #print('url = ', item['url'])
-        subtitle_match = re.search(r'<h4 class="subtitle">.+?<span class="date">([^<]+)',
-                                   data, re.DOTALL)
-        if subtitle_match:
-            item['subtitle'] = subtitle_match.group(1)
-        episodenum_match = re.search(r"""<h4\ class="subtitle">.+?<div\ class="col\ text-right">
-                                      <span\ class="date">([^<]+)""",
-                                      data, re.DOTALL | re.VERBOSE)
-        if episodenum_match:
-            item['episodenum'] = episodenum_match.group(1)
-        img = self._fix_url(url_and_title_match.group('img'))
-        img = re.sub('r100x100', 'r600x340n', img)  #zvysenie kvality obrazka z 100px na 600px
-        item['img'] = img
-        return item
-
-    def list_base(self, url):
-        result = []
-        self.info("list_base %s"% url)
-        data = util.request(url)
-        data = util.substr(data, '<section class="s s-container s-videozone s-archive-content">', '<div class="s-footer-wrap">')
-        for article_match in re.finditer('<div class="col-xs-12 col-md-3 w-title">(.+?)</article>', data, re.DOTALL):
-            article_dict = self._list_archive(article_match.group(1))
-            if article_dict is not None:
-                item = self.dir_item()
-                item.update(article_dict)
-                item['url'] = '/'.join(item['url'].split('/')[:-2]) + "#s"
-                result.append(item)
-        return result
-
-    def list_show(self, url, list_series=False, list_episodes=False):
-        result = []
-        self.info("list_show %s"%(url))
-        data = util.request(url)
-        if list_series:
-            series_data = util.substr(data, r'<select onchange="return selectSeason(this.value);">', '</select>')
-            for serie_match in re.finditer(r'<option value="(?P<season_id>\d+)?"\s(selected="selected")?>\s+(?P<title>[^<]+)\n', series_data):
-                item = self.dir_item()
-                season_id = serie_match.group('season_id')
-                if not season_id:
-                    season_id=""
-                item['title'] = serie_match.group('title')
-
-                item['url'] = "%s?seasonId=%s" % (url.split('#')[0], season_id)
-                result.append(item)
-
-            # check related clips on joj.sk
-            joj_data = util.request(url.replace('https://videoportal.joj.sk', 'https://joj.sk'))
-            try:
-                d_joj_data = joj_data.decode("utf-8")
-            except:
-                d_joj_data = joj_data
-            menu_data = util.substr(d_joj_data, r'ul class="e-subnav">', '</ul')
-            for menu_item in re.finditer(r'<a href="(?P<url>[^"]+)" title="(?P<title>[^"]+)"', menu_data):
-                item = self.dir_item()
-                item['title'] = menu_item.group('title')
-                # item_title = menu_item.group('title')
-                item['url'] = menu_item.group('url')
-                result.append(item)
-          
-        if list_episodes:
-            episodes_data = data
-            # clips on joj.sk
-            it1 = re.finditer(r'<article class="b-article article-md media-on">(.+?)</article>',
-                              data,
-                              re.DOTALL)
-            # videos on videoportal.joj.sk
-            it2 = re.finditer(r'<article class="b-article title-xs article-lp">(.+?)</article>',
-                              data,
-                              re.DOTALL)
-            for article_match in list(it1) + list(it2):
-                article_dict = self._list_article(article_match.group(1))
-                if article_dict is not None:
-                    item = self.video_item()
-                    item.update(article_dict)
-                    item_subtitle = item.get('subtitle', '')
-                    if 'episodenum' in item.keys():
-                        item_episode = item.get('episodenum', '')
-                        t = re.search('([\d]{1,})', item_episode)
-                        if t:
-                            item_episode = int(t.group(1))
-
-                        t = re.search('([\d]{1,})\. ?([\d]{1,2})\. ?([\d]{4})', item_subtitle)
-                        if t:
-                            d, m, y = int(t.group(1)), int(t.group(2)), int(t.group(3))
-                            item_subtitle = '{:02d}.{:02d}.{}'.format(d, m, y)
-
-                    item['title'] = 'Epizóda {:02d}: [COLOR FFFFAA00]{}[/COLOR] | [COLOR FFB2D4F5]{}[/COLOR]'.format(item_episode, item['title'], item_subtitle)
-                    result.append(item)
-            title_to_key = {
-                'Dátum':'date',
-                'Názov epizódy':'title',
-                'Sledovanosť':'seen',
-                'Séria':'season',
-                'Epizóda':'episode'}
-            headers_match = re.search('<div class="i head e-video-categories">(.+?)</div>', episodes_data, re.DOTALL)
-            if headers_match is not None:
-                headers = []
-                for span_match in re.finditer('<span[^>]*>([^<]+)</span>', headers_match.group(1)):
-                    key = title_to_key.get(span_match.group(1))
-                    if key is None:
-                        print("undefined key", span_match.group(1))
-                        headers.append("")
-                    else:
-                        headers.append(key)
-                archive_list_pattern  = r'<a href="(?P<url>[^"]+)" title="(?P<title>[^"]+)[^>]+>\s+'
-                for key in headers:
-                    if key in ("", "title"):
-                        archive_list_pattern += r'^.+?$\s+'
-                    else:
-                        archive_list_pattern += r'<span>(?P<%s>[^<]*)</span>\s+'%key
-                for archive_list_match in re.finditer(archive_list_pattern, episodes_data, re.MULTILINE):
-                    item = self.video_item()
-                    groupdict = archive_list_match.groupdict()
-                    # print (archive_list_match)
-                    if 'season' in groupdict and 'episode' in groupdict:
-                        # joj sometimes does not provide season/episode numbers
-                        # for latest episodes, so mark them as 0.
-                        try:
-                            season = int(archive_list_match.group('season'))
-                        except Exception:
-                            season = 0
-                        try:
-                            episode = int(archive_list_match.group('episode'))
-                        except Exception:
-                            episode = 0
-                        item['title'] = "(S%02d E%02d) - %s"%(season, episode,
-                                                              archive_list_match.group('title'))
-                    else:
-                        item['title'] = ">>>(%s) - %s"%(archive_list_match.group('date'),
-                                                     archive_list_match.group('title'))
-                    item['url'] = self._fix_url(archive_list_match.group('url'))
-                    result.append(item)
-            pagination_data = data
-            # match on videoportal.joj.sk site
-            next_match = re.search(r'a.*data-href="(?P<url>[^"]+)".*title="Načítaj viac"', pagination_data, re.DOTALL)
-            if next_match:
-                item = self.dir_item()
-                item['type'] = 'next'
-                item['url'] = self._fix_url_next(url, next_match.group(1))
-                result.append(item)
-            # match on joj.sk site
-            # print(pagination_data)
-            next_match = re.search(r'a href="(?P<url>[^"]+)" aria-label="Ďalej"', pagination_data, re.DOTALL)
-            if next_match:
-                item = self.dir_item()
-                item['type'] = 'next'
-                item['url'] = next_match.group('url')
-                result.append(item)
-        return result
-
-    def list(self, url):
-        self.info("list %s" % url)
-        # print ('list url', url)
-        url_parsed = urlparse(url)
-        if not url_parsed.path:
-            if url not in BASE_URL.values():
-                print("not joj.sk url!")
-                return []
-            return self.subcategories(url)
-        if url_parsed.fragment == "s":
-            result = self.list_show(url, list_episodes=True, list_series=True)
-            return result
-        return self.list_show(url, list_episodes=True)
-
+        return ['categories', 'resolve', 'search', '!download']
 
     def categories(self):
-        # self.info ('== categories ==')
-        result = []
-        url = 'https://www.joj.sk/live/1-JOJ'
-        datas, r = self.liveInfo(url)
-        for k, data in datas.items():
+        result = [self.dir_item('Relácie A-Z', SHOWS_URL)]
+        try:
+            channels = self.liveInfo(LIVE_URL)[0]
+        except Exception as e:
+            # the archive must stay reachable even if the live page changes
+            util.error('joj.sk: live channels failed: %r' % e)
+            channels = {}
+        for data in channels.values():
             item = self.video_item()
-            item['title']         = data['title'] + ' [COLOR FFFFFF80](LIVE)[/COLOR]'
-            item['plot']          = data['desc']
-            item['img']           = data['img']
-            item['url']           = data['url']
-            item['livestream_id'] = data['livestream_id']
+            item['title'] = data['title'] + ' [COLOR FFFFFF80](LIVE)[/COLOR]'
+            item['img'] = data['img']
+            item['url'] = data['url']
             result.append(item)
-
-        oops = ' [COLOR FFFF4D4D](nefunkčné)[/COLOR]'
-        result.append(self.dir_item("JOJ archív" + oops, BASE_URL["JOJ"]))
-        result.append(self.dir_item("JOJ Plus archív" + oops, BASE_URL["JOJ Plus"]))
-        result.append(self.dir_item("WAU archív" + oops, BASE_URL["WAU"]))
         return result
 
+    def search(self, keyword):
+        words = _normalize(keyword).split()
+        if not words or keyword == '#':
+            return []
+        return [i for i in self.list_shows() if all(w in _normalize(i['title']) for w in words)]
 
-    def subcategories(self, base_url):
-        return self.list_base(base_url + '/archiv')
+    def list(self, url):
+        url = html.unescape(url)
+        if '/epizody' in url:
+            return self.list_episodes(url)
+        return self.list_shows()
 
-    def removeTags(self, text):
-            text = re.sub('<.*?>', '', text)
-            text = re.sub('[\r\n\t\0]', '', text)
-            text = re.sub('^[ ]+|[ ]+$', '', text)
-            return text
+    def list_shows(self):
+        result = []
+        data = util.request(SHOWS_URL)
+        for url, body in re.findall(r'<a v-if="filteredRecord[^>]*?href="([^"]+)"[^>]*>(.*?)</a>', data, re.DOTALL):
+            item = self.dir_item(_text(body), url + '/epizody')
+            img = re.search(r'<img[^>]+?src="([^"]+)"', body, re.DOTALL)
+            if img:
+                item['img'] = img.group(1).replace('/r150x230n/', '/r600x920n/')
+            result.append(item)
+        return result
+
+    def list_episodes(self, url):
+        data = util.request(url)
+        if 'season=' not in url and '/strana-' not in url:
+            seasons = []
+            for title, season_url in re.findall(r"label: '([^']*)', href: '([^']*order=desc[^']*)'", data):
+                # the sort order menu uses the same markup
+                if title != 'Najnovšie':
+                    seasons.append(self.dir_item(html.unescape(title), html.unescape(season_url)))
+            if len(seasons) > 1:
+                return seasons
+
+        result = []
+        hidden = 0
+        start = data.find('id="episodes_box"')
+        if start < 0:
+            return result
+        data = data[start:]
+        end = data.find('id="megabanner"')
+        if end > 0:
+            data = data[:end]
+        for link, body in re.findall(r'<a href="([^"]+)" class="group"[^>]*>(.*?)</a>', data, re.DOTALL):
+            item = self._episode(html.unescape(link), body)
+            if not item:
+                continue
+            if self.hide_premium and item['premium']:
+                hidden += 1
+                continue
+            result.append(item)
+        self.only_premium = hidden > 0 and not result
+
+        page = re.search(r'/strana-(\d+)', url)
+        page = int(page.group(1)) if page else 1
+        next_url = re.search(r'href="([^"]*/strana-%d(?:\?[^"]*)?)"' % (page + 1), data)
+        if next_url:
+            result.append(self.dir_item(url=html.unescape(next_url.group(1)), type='next'))
+        return result
+
+    def _episode(self, url, body):
+        if '/player/' not in url and '/epizoda/' not in url:
+            return None
+        item = self.video_item(url)
+        name = re.search(r'<p class="joj-h4[^>]*>(.*?)</p>', body, re.DOTALL)
+        subtitle = re.search(r'<p class="joj-description-12[^>]*>(.*?)</p>', body, re.DOTALL)
+        info = re.search(r'<div class="joj-description-14[^>]*>(.*?)</div>', body, re.DOTALL)
+        length = re.search(r'<span class="joj-description-11[^>]*>(.*?)</span>', body, re.DOTALL)
+        img = re.search(r'<img[^>]+?src="([^"]+)"', body, re.DOTALL)
+
+        title = ' - '.join(t for t in (_text(m.group(1)) for m in (name, subtitle) if m) if t)
+        item['title'] = title or 'Epizóda'
+        if info:
+            date = _text(info.group(1)).split('•')[-1].strip()
+            if date:
+                item['title'] += ' [COLOR FFB2D4F5](%s)[/COLOR]' % date
+        item['premium'] = 'Premium na' in _text(body)
+        if item['premium']:
+            item['title'] = '[COLOR FF808080]%s[/COLOR] [Premium]' % re.sub(r'\[/?COLOR[^\]]*\]', '', item['title'])
+        if length and _seconds(_text(length.group(1))):
+            item['duration'] = _seconds(_text(length.group(1)))
+        if img:
+            item['img'] = img.group(1).replace('/r310x180n/', '/r640x360n/')
+        return item
 
     def liveInfo(self, url):
         data = util.request(url)
-        reg_live = '<joj-live-player data-component-name="LivePlayerPlugin" :data=\'(?P<live>.*?)\'><\/joj-live-player>'
+        reg_live = '<joj-live-player data-component-name="LivePlayerPlugin" :data=\'(?P<live>.*?)\'></joj-live-player>'
         s = re.search(reg_live, data)
         data_new = {}
         data_new2 = {}
@@ -329,98 +212,66 @@ class JojContentProvider(ContentProvider):
 
         return data_new, data_new2
 
-    def getLiveUrl(self, livestream_id):
-
-        url = 'https://europe-west3-tivio-production.cloudfunctions.net/getSourceUrl'
-
-        data = {
-            "data": {
-                "id": livestream_id,
-                "documentType": "tvChannel",
-                "capabilities": [{
-                    "codec": "h264",
-                    "protocol": "dash",
-                    "encryption": "none"
-                }, {
-                    "codec": "h264",
-                    "protocol": "dash",
-                    "encryption": "widevine"
-                }, {
-                    "codec": "h264",
-                    "protocol": "dash",
-                    "encryption": "playready"
-                }, {
-                    "codec": "h264",
-                    "protocol": "hls",
-                    "encryption": "none"
-                }]
-            }
-        }
-
-        data = json.dumps(data).encode('utf-8')
-        req = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})
-
-        with urllib.request.urlopen(req) as response:
-            try:
-                response_data = response.read()
-                json_response = json.loads(response_data.decode('utf-8'))
-                return json_response.get('result').get('url')
-            except:
-                return None
-        
-        return None
-
+    def getSourceUrl(self, source_id, document_type):
+        # HLS only: with live DASH inputstream.adaptive asks for segments that do not exist yet
+        # and the CDN then keeps returning the cached 404
+        capabilities = [{'codec': 'h264', 'protocol': 'hls', 'encryption': 'none'}]
+        data = {'data': {'id': source_id, 'documentType': document_type, 'capabilities': capabilities}}
+        req = urllib.request.Request(SOURCE_URL, data=json.dumps(data).encode('utf-8'),
+                                     headers={'Content-Type': 'application/json',
+                                              # episodes return 503 for the default Python user agent
+                                              'User-Agent': util.UA})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as response:
+                return json.loads(response.read().decode('utf-8'))['result']['url']
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise JojException('Video je dostupné len pre predplatiteľov JOJ Play.')
+            if e.code == 404:
+                # joj.sk still lists some episodes that were removed from JOJ Play
+                raise JojException(VIDEO_GONE)
+            raise JojException('JOJ Play vrátil chybu %d.' % e.code)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            util.error('joj.sk: source url failed: %r' % e)
+            raise JojException('Nepodarilo sa získať adresu videa.')
 
     def resolve(self, item, captcha_cb=None, select_cb=None):
-        result = []
-        item = item.copy()
         url = item['url']
         if '/live/' in url:
-                r, data = self.liveInfo(url)
-                item = data[url]
-                item['url']  = self.getLiveUrl(item.get('livestream_id'))
-                item['subs'] = None
-                del item['livestream_id']
-                result.append(item)
+            channel = self.liveInfo(url)[1].get(url)
+            if not channel:
+                raise JojException('Kanál práve nie je dostupný.')
+            result = [self.video_item(self.getSourceUrl(channel['livestream_id'], 'tvChannel'),
+                                      channel['img'])]
+        elif '/player/' in url:
+            video_id = re.search(r'/player/([^/?]+)', url).group(1)
+            result = [self.video_item(self.getSourceUrl(video_id, 'video'))]
         else:
-            data = util.request(url)
-            vdata = util.substr(data, '<section class="s-section py-0 s-video-detail">', '</section>')
-            # maybe this is video on joj.sk (not on videoportal.joj.sk)?
-            if not vdata:
-                vdata = util.substr(data, '<div class="b-article-video">', '</div>')
-            # .. still joj.sk but different format
-            if not vdata:
-                vdata = util.substr(data, '<div class="intro">', '</div>')
-            if not vdata:
-                vdata = util.substr(data, '<div style="position:relative !important;', '</div>')
-            iframe_url = re.search('<iframe src="([^"]+)"', vdata).group(1)
-            #print('iframe_url = ', iframe_url)
-            player_str = urllib.request.urlopen(iframe_url).read()
-            #print(player_str)
-            d_player_str = player_str.decode("utf-8")
-
-            labels_str = re.search(r'var labels = {(.+?)};', d_player_str, re.DOTALL).group(1)
-            #print('labels:', labels_str)
-            renditions = re.search(r'renditions: \[(.+?)\]', labels_str).group(1).replace("'","").replace('"', '').split(',')
-            #print('renditions: ', renditions)
-
-            settings_str = re.search(r'var settings = {(.+?)};', d_player_str, re.DOTALL).group(1)
-            #print('settings:', settings_str)
-            poster_url = re.search(r'poster: \[\"(.+?)\"[^\]]*\]', settings_str).group(1)
-            #print('poster_url:', poster_url)
-
-            bitrates_str = re.search(r'var src = {(.+?)};', d_player_str, re.DOTALL).group(1)
-            #print('bitrates:', bitrates_str)
-            bitrates_url = re.search(r'"mp4": \[(.+?)\]', bitrates_str, re.DOTALL).group(1)
-            bitrates_url = bitrates_url.replace("'","").replace('\n','').replace(' ','').split(',')
-            for idx, url in enumerate(bitrates_url):
-                item = self.video_item()
-                item['img'] = poster_url
-                item['quality'] = renditions[idx]
-                item['url'] = url
-                result.append(item)
-            result.reverse()
-        if select_cb:
+            result = self._resolve_embed(url)
+        if select_cb and len(result) > 1:
             return select_cb(result)
-        return result
+        return result[0]
 
+    def _resolve_embed(self, url):
+        embed = re.search(r'https://media\.joj\.sk/embed/[^"&?\s]+', util.request(url))
+        if not embed:
+            raise JojException('Na stránke sa nenašlo video.')
+        player = util.request(embed.group(0), headers={'Referer': BASE_URL})
+        src = re.search(r'var src = \{(.+?)\};', player, re.DOTALL)
+        src = src.group(1) if src else ''
+        result = []
+        for link in re.findall(r'"(https?://[^"]+\.mp4)"', src):
+            quality = re.search(r'-(\d+p)\.mp4$', link)
+            result.append(self.video_item(link, quality=quality.group(1) if quality else '???'))
+        # best quality first, stream.resolver relies on the order
+        result.sort(key=lambda i: int(i['quality'].rstrip('p')) if i['quality'] != '???' else 0, reverse=True)
+        hls = re.search(r'"hls":\s*"([^"]+)"', src)
+        if not result and not hls:
+            raise JojException('Nepodarilo sa získať adresu videa.')
+        # joj.sk still lists some episodes whose files were removed
+        result = [i for i in result if not _is_gone(i['url'])]
+        if not result and hls and not _is_gone(hls.group(1)):
+            result.append(self.video_item(hls.group(1)))
+        if not result:
+            raise JojException(VIDEO_GONE)
+        return result

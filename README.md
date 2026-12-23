@@ -1,7 +1,9 @@
 Kodi plugin pre prehrávanie tv JOJ - joj.sk
 
 - umožňuje prehrávanie živého vysielania
-- ~~umožňuje prehrávanie archívu z joj, plus a wau webov~~ -> _joj presunula archív na platformu play joj_
+- umožňuje prehrávanie archívu z joj.sk vrátane epizód, ktoré sú zadarmo na JOJ Play (bez prihlásenia)
+- umožňuje vyhľadávanie relácií
+- epizódy pre predplatiteľov JOJ Play sa prehrať nedajú, predvolene sú skryté (dá sa zmeniť v nastaveniach)
 
 Plugin JOJ
 
@@ -21,7 +23,7 @@ Video live stream:
 
 ![Snímka obrazovky_2024-04-30_20-23-57](https://github.com/jastrab/plugin.video.joj.sk/assets/6190406/a2a7adab-d50d-4174-889e-489d74672ad6)
 
-<h2>Archív - už nefunkčné</h2>
+<h2>Archív</h2>
 
 Zoznam relácií v archíve:
 
@@ -33,6 +35,33 @@ Zoznam častí v archíve:
 
 
 _Changelog:_
+
+**1.7.0** 23.12.2026
+- fix archive - new joj.sk web, free JOJ Play episodes, seasons
+- add show search
+- hide premium episodes (can be turned off in settings)
+- fix live playback when quality is set in settings
+- fix live streams stopping when segments are missing on the CDN
+- show a message when the video is no longer available
+
+**1.6.1** 18.10.2025
+- fix bug missing request
+
+**1.6.0** 17.10.2025
+- fix live - new web
+- del premium live
+
+**1.5.1** 20.09.2024
+- add referer
+
+**1.5.0** 13.09.2024
+- fix JOJ24 live
+- almost fix JOJ Sport
+- add Jojko
+- code cleanup
+
+**1.4.6** 23.05.2024
+- add JOJ Cinema
 
 **1.4.5** 30.04.2024
 - fix JOJ live
