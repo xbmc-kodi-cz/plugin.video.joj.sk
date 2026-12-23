@@ -20,9 +20,12 @@
 # *
 # */
 import os
+import re
+import sys
 sys.path.append( os.path.join ( os.path.dirname(__file__),'resources','lib') )
 import joj
-import xbmcprovider,xbmcaddon,xbmcutil,xbmc
+import liveproxy
+import xbmcprovider,xbmcaddon,xbmcutil,xbmc,xbmcgui,xbmcplugin
 import util
 import traceback
 
@@ -36,17 +39,31 @@ params = util.params()
 if params=={}:
     xbmcutil.init_usage_reporting(__scriptid__)
 provider = joj.JojContentProvider()
+provider.hide_premium = __addon__.getSetting('hide_premium') != 'false'
 
 class XBMCJojContentProvider(xbmcprovider.XBMCMultiResolverContentProvider):
-    def render_default(self, item):
-        if item['type'] == 'showoff':
-            item['title'] = item['title'] + ' [B](Nevys)[/B]'
-        elif item['type'] == "showon7d":
-            item['title'] = item['title'] + ' [B][COLOR red](7d)[/COLOR][/B]'
-        if item['type'] == 'topvideo' or item['type'] == 'newvideo':
-            self.render_video(item)
-        else:
-            self.render_dir(item)
-            
-        
+    def list(self, items):
+        xbmcprovider.XBMCMultiResolverContentProvider.list(self, items)
+        if self.provider.only_premium:
+            xbmcgui.Dialog().notification(__scriptname__, __language__(30058), xbmcgui.NOTIFICATION_INFO)
+
+    def play(self, item):
+        stream = self.resolve(item['url'])
+        if not stream:
+            xbmcplugin.setResolvedUrl(int(sys.argv[1]), False, xbmcgui.ListItem())
+            return
+        port = xbmcgui.Window(10000).getProperty('plugin.video.joj.sk.port')
+        if '/live/' in item['url'] and port and liveproxy.is_supported(stream['url']):
+            stream['url'] = liveproxy.proxy_url(int(port), stream['url'])
+        li = xbmcgui.ListItem(path=stream['url'])
+        if '.m3u8' in stream['url']:
+            li.setMimeType('application/vnd.apple.mpegurl')
+            li.setContentLookup(False)
+            li.setProperty('inputstream', 'inputstream.adaptive')
+            version = re.match(r'\d+', xbmc.getInfoLabel('System.BuildVersion'))
+            if version and int(version.group(0)) < 21:
+                li.setProperty('inputstream.adaptive.manifest_type', 'hls')
+        xbmcplugin.setResolvedUrl(int(sys.argv[1]), True, li)
+
+
 XBMCJojContentProvider(provider,settings,__addon__).run(params)

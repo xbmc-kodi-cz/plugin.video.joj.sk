@@ -39,3 +39,10 @@ msgctxt "#30080"
 msgid "240p"
 msgstr "240p"
 
+msgctxt "#30057"
+msgid "Hide paid episodes (JOJ Play Premium)"
+msgstr "Skryť platené epizódy (JOJ Play Premium)"
+
+msgctxt "#30058"
+msgid "Episodes are for JOJ Play subscribers only"
+msgstr "Epizódy sú len pre predplatiteľov JOJ Play"

@@ -38,3 +38,11 @@ msgstr ""
 msgctxt "#30080"
 msgid "240p"
 msgstr ""
+
+msgctxt "#30057"
+msgid "Hide paid episodes (JOJ Play Premium)"
+msgstr ""
+
+msgctxt "#30058"
+msgid "Episodes are for JOJ Play subscribers only"
+msgstr ""
